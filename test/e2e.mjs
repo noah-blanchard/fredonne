@@ -1,0 +1,151 @@
+// E2E headless : DOM jsdom + Web Audio simulé, le vrai worklet tourne sur un fredonnement synthétique.
+import 'fake-indexeddb/auto';
+import { JSDOM } from 'jsdom';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+
+const ROOT = process.argv[2] || new URL('..', import.meta.url).pathname.replace(/\/$/, '');
+const html = readFileSync(ROOT + '/public/index.html', 'utf8').replace(/<script[^>]*><\/script>/g, '');
+const dom = new JSDOM(html, { url: 'https://fredonne.example/', pretendToBeVisual: true });
+const w = dom.window;
+const errors = [];
+w.addEventListener('error', (e) => errors.push(String(e.error || e.message)));
+process.on('unhandledRejection', (e) => errors.push('unhandled: ' + (e && e.stack || e)));
+
+// --- worklet réel ---
+const SR = 48000;
+const wctx = { sampleRate: SR }; wctx.globalThis = wctx; vm.createContext(wctx);
+vm.runInContext(readFileSync(ROOT + '/public/js/pitch-worklet.js', 'utf8'), wctx);
+const midiToFreq = (m) => 440 * Math.pow(2, (m - 69) / 12);
+const MEL = [48, 50, 52, 48, 48, 50, 52, 48, 52, 53, 55];
+function hum() {
+  const x = new Float32Array(Math.ceil(6 * SR)); let t = 0.3, ph = 0, s = 1;
+  const rnd = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296);
+  for (const m of MEL) {
+    const f = midiToFreq(m), len = Math.floor(0.4 * SR), st = Math.floor(t * SR);
+    for (let i = 0; i < len; i++) { const tt = i / SR; ph += 2 * Math.PI * f / SR; const env = Math.min(1, tt / 0.03) * Math.min(1, (0.4 - tt) / 0.04); let v = 0; for (let k = 1; k <= 8; k++) v += Math.sin(k * ph) / Math.pow(k, 1.6); x[st + i] += 0.2 * env * v; }
+    t += 0.45;
+  }
+  for (let i = 0; i < x.length; i++) x[i] += 0.01 * (rnd() * 2 - 1);
+  return x;
+}
+
+// --- Web Audio simulé ---
+const P = () => ({ value: 0, setValueAtTime() {}, linearRampToValueAtTime() {}, exponentialRampToValueAtTime() {}, setTargetAtTime() {} });
+let started = 0, stoppedAll = 0;
+class N { constructor() { this.gain = P(); this.frequency = P(); this.Q = P(); this.detune = P(); this.threshold = P(); this.ratio = P(); this.type = ''; } connect(n) { return n; } disconnect() {} start() { started++; } stop() { if (this.onended) setTimeout(() => this.onended(), 0); } }
+class Ctx {
+  constructor() { this.sampleRate = SR; this.state = 'running'; this.t0 = Date.now(); this.destination = new N(); this.audioWorklet = { addModule: async () => {} }; }
+  get currentTime() { return (Date.now() - this.t0) / 1000; }
+  async resume() {}
+  createGain() { return new N(); } createBiquadFilter() { return new N(); } createOscillator() { return new N(); }
+  createBufferSource() { return new N(); } createDynamicsCompressor() { return new N(); } createMediaStreamSource() { return new N(); }
+  createBuffer(ch, len, sr) { const d = new Float32Array(len); return { sampleRate: sr, length: len, getChannelData: () => d, copyToChannel: (src) => d.set(src) }; }
+}
+class AWN extends N {
+  constructor(ctx, name) {
+    super();
+    if (name !== 'fredonne-pitch') throw new Error('mauvais processeur ' + name);
+    this.port = { onmessage: null, postMessage: (m) => { if (m.type === 'stop') this.stopped = true; } };
+    const proc = new wctx.FredonneMPM.FredonneProcessor({});
+    proc.port = { postMessage: (m) => { if (!this.stopped && this.port.onmessage) this.port.onmessage({ data: m }); } };
+    const x = hum();
+    setTimeout(() => { for (let i = 0; i < x.length; i += 128) proc.process([[x.subarray(i, i + 128)]]); }, 20);
+  }
+}
+w.AudioContext = Ctx; w.AudioWorkletNode = AWN;
+Object.defineProperty(w.navigator, 'mediaDevices', { value: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) } });
+w.HTMLCanvasElement.prototype.getContext = () => new Proxy({}, { get: (o, k) => (k in o ? o[k] : () => {}), set: (o, k, v) => { o[k] = v; return true; } });
+w.HTMLElement.prototype.getBoundingClientRect = () => ({ left: 0, top: 0, width: 360, height: 280 });
+w.HTMLElement.prototype.setPointerCapture = () => {};
+w.ResizeObserver = class { observe() {} };
+if (!w.HTMLDialogElement.prototype.showModal) { w.HTMLDialogElement.prototype.showModal = function () { this.open = true; }; w.HTMLDialogElement.prototype.close = function () { this.open = false; }; }
+let lastBlob = null;
+globalThis.URL.createObjectURL = w.URL.createObjectURL = (b) => { lastBlob = b; return 'blob:x'; }; globalThis.URL.revokeObjectURL = w.URL.revokeObjectURL = () => {};
+w.HTMLAnchorElement.prototype.click = function () { this.clickedDownload = this.download; };
+w.FREDONNE_CONFIG = { googleClientId: '' };
+
+for (const k of ['window', 'document', 'localStorage', 'HTMLElement', 'Option', 'requestAnimationFrame', 'ResizeObserver', 'AudioWorkletNode', 'getComputedStyle']) {
+  globalThis[k] = k === 'window' ? w : (typeof w[k] === 'function' && !/^[A-Z]/.test(k) ? w[k].bind(w) : w[k]);
+}
+Object.defineProperty(globalThis, 'navigator', { value: w.navigator, configurable: true });
+globalThis.isSecureContext = true; w.isSecureContext = true;
+globalThis.location = w.location;
+globalThis.prompt = () => null; globalThis.confirm = () => true;
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const $ = (id) => w.document.getElementById(id);
+const check = (cond, msg) => { console.log((cond ? 'OK   ' : 'FAIL ') + msg); if (!cond) process.exitCode = 1; };
+const click = (el) => el.dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+const change = (el, v) => { el.value = v; el.dispatchEvent(new w.Event('change', { bubbles: true })); };
+
+await import(ROOT + '/public/js/app.js');
+const app = w.__fredonne;
+check(!!app, 'app démarrée');
+check($('btnPlay').disabled && $('btnExport').disabled, 'lecture et export désactivés avant enregistrement');
+
+click($('btnRec'));
+await sleep(400);
+check(app.recording, 'enregistrement en cours');
+check($('btnRec').classList.contains('on'), 'bouton en mode stop');
+await sleep(200);
+click($('btnRec'));
+await sleep(100);
+check(!app.recording, 'enregistrement arrêté');
+const take = app.take;
+check(!!take, 'prise créée');
+check(JSON.stringify(take.raw.map((n) => n.midi)) === JSON.stringify(MEL), 'notes transcrites = Frère Jacques ' + JSON.stringify(take.raw.map((n) => n.midi)));
+check(!$('panel').hidden && !$('btnPlay').disabled && !$('btnExport').disabled, 'panneau et boutons actifs');
+check(/Do majeur/.test($('keyLabel').textContent), 'tonalité détectée : ' + $('keyLabel').textContent);
+check(take.settings.bpm >= 60 && take.settings.bpm <= 180, 'tempo estimé ' + take.settings.bpm);
+
+change($('grid'), '0.5');
+const beat = 60 / take.settings.bpm;
+check(app.arranged.every((n) => Math.abs(n.start / (beat / 2) - Math.round(n.start / (beat / 2))) < 1e-6), 'quantification à la croche');
+change($('grid'), '0');
+
+for (const b of $('instrument').children) { click(b); await sleep(5); }
+check($('instrument').querySelector('.active').dataset.k === 'sawtooth', 'sélection d\'instrument');
+click($('instrument').children[0]);
+$('voice').checked = true; $('voice').dispatchEvent(new w.Event('change'));
+const before = started;
+click($('btnPlay'));
+await sleep(100);
+check(started - before >= MEL.length, `préécoute lancée (${started - before} sources)`);
+check($('btnPlay').classList.contains('playing'), 'bouton lecture en mode stop');
+click($('btnPlay'));
+check(!$('btnPlay').classList.contains('playing'), 'lecture arrêtée');
+
+document.querySelector('[data-tr="12"]').dispatchEvent(new w.MouseEvent('click'));
+check(app.arranged[0].midi === 60, 'transposition +8ve');
+document.querySelector('[data-tr="-12"]').dispatchEvent(new w.MouseEvent('click'));
+
+$('snap').checked = true; $('snap').dispatchEvent(new w.Event('change'));
+check(app.arranged.length === MEL.length, 'calage sur la gamme sans perte');
+
+click($('btnExport'));
+check($('exportDlg').open, 'feuille d\'export ouverte');
+check($('btnDrive').hidden, 'bouton Drive caché sans identifiant Google');
+click($('btnDownload'));
+check(lastBlob && lastBlob.type === 'audio/midi', 'fichier .mid généré');
+const { decodeMidi } = await import(ROOT + '/public/js/midi.js');
+const bytes = new Uint8Array(await lastBlob.arrayBuffer());
+const d = decodeMidi(bytes);
+check(JSON.stringify(d.notes.map((n) => n.midi)) === JSON.stringify(MEL), 'MIDI décodé = mélodie');
+
+w.FREDONNE_CONFIG.googleClientId = '1234-abc.apps.googleusercontent.com';
+$('exportDlg').close();
+click($('btnExport'));
+check(!$('btnDrive').hidden, 'bouton Drive visible avec identifiant Google');
+$('exportDlg').close();
+
+await sleep(600);
+click($('btnLibrary'));
+await sleep(200);
+check($('libList').children.length === 1, 'prise dans la bibliothèque');
+click($('btnNames'));
+check($('btnNames').textContent === 'C D E', 'bascule notation anglaise');
+
+await sleep(100);
+check(errors.length === 0, 'aucune erreur JS ' + errors.join(' | '));
+process.exit(process.exitCode || 0);

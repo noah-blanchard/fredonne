@@ -1,0 +1,17 @@
+{
+  "name": "fredonne",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Fredonne, ça note : PWA qui transcrit un fredonnement en notes et en fichier MIDI",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "test:e2e": "node test/e2e.mjs",
+    "start": "npx --yes serve public -l 5173"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "fake-indexeddb": "^6.0.0",
+    "jsdom": "^24.1.0"
+  }
+}
