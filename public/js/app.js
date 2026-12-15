@@ -1,7 +1,7 @@
 import {
   Transcriber, noteName, pitchClassName, SCALES, freqToMidi, median,
 } from './notes.js';
-import { PitchAnalyzer } from './pyin.js';
+import { Analyzer, loadEngine, engine } from './engine.js';
 import { notesFromFeatures, describeNotes, arrangeV2, analyzeVoice } from './pipeline.js';
 import { encodeWav } from './wav.js';
 import { encodeMidi } from './midi.js';
@@ -133,7 +133,7 @@ function onFrame(m) {
   rec.rate = m.rate;
   rec.pcm.push(m.pcm);
   if (!rec.pa) {
-    rec.pa = new PitchAnalyzer({ rate: m.rate });
+    rec.pa = new Analyzer({ rate: m.rate });
     // horloge audio du 1er échantillon PCM : fin de la 1re fenêtre (centre + W/2) moins le hop reçu
     rec.pcmStartCtx = m.t + (W_WIN / 2 - HOP) / m.rate;
   }
@@ -174,7 +174,7 @@ function stopRec() {
       const origin = r.metro ? r.metro.bar0 - r.pcmStartCtx : undefined;
       let noiseFloor;
       if (r.metro && origin > 0.4) {
-        const times = r.pa.times.view(), rms = r.pa.rms.view();
+        const { times, rms } = r.pa.live();
         const v = [];
         for (let i = 0; i < times.length && times[i] < origin - 0.05; i++) v.push(rms[i]);
         if (v.length > 20) { v.sort((x, y) => x - y); noiseFloor = Math.max(2e-5, v[Math.floor(v.length * 0.3)]); }
@@ -880,6 +880,8 @@ new ResizeObserver(resize).observe(canvas);
 /* ---------------- Démarrage ---------------- */
 
 $('btnNames').textContent = S.fr ? 'Do Ré Mi' : 'C D E';
+// moteur Rust / WebAssembly ; repli automatique sur le moteur JS
+loadEngine().then((e) => { document.documentElement.dataset.engine = e.name; });
 fillSelects();
 syncMetro();
 refreshLibrary();
@@ -893,4 +895,4 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
 }
 
 // accès pour les tests de bout en bout
-window.__fredonne = { get take() { return take; }, get arranged() { return arranged; }, get recording() { return !!rec; } };
+window.__fredonne = { engine, get take() { return take; }, get arranged() { return arranged; }, get recording() { return !!rec; } };

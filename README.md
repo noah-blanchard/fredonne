@@ -72,3 +72,11 @@ public/js/drive.js          Google Identity Services + Drive API
 public/js/app.js            interface
 docker/                     nginx + génération de config.js
 ```
+
+## v3 (branche Rust) : moteur Rust / WebAssembly
+
+- `engine/` : moteur en Rust sans dépendance (FFT, pYIN, HMM de notes, nettoyage des attaques, auto-tune, tempo, quantification), compilé en `public/wasm/fredonne_engine.wasm` (`./scripts/build-wasm.sh`, cible `wasm32-unknown-unknown`).
+- `public/js/engine.js` : façade chargée par l'app ; repli automatique sur le moteur JS v2 si le module ne se charge pas.
+- Nettoyage des attaques : creux d'énergie + changement de hauteur rouvre une note ; un fragment court collé à la note suivante (sans creux ni nouvelle attaque, à moins de 4 demi-tons, court devant la durée typique des notes) est absorbé ; la hauteur vient de la partie stable ; idem pour les chutes de fin.
+- Rythme : hypothèses de grille classées (`tempoCandidates`) et requantification réglable (force, tolérance, swing, phase, temps fort).
+- Banc : `node test/bench3.mjs [--prenote=0.6] [--hard]` compare JS v2, Rust sans nettoyage, Rust avec nettoyage.

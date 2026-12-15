@@ -80,9 +80,21 @@ const check = (cond, msg) => { console.log((cond ? 'OK   ' : 'FAIL ') + msg); if
 const click = (el) => el.dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
 const change = (el, v) => { el.value = v; el.dispatchEvent(new w.Event('change', { bubbles: true })); };
 
+// le moteur WebAssembly est lu sur le disque (import.meta.url pointe vers file://)
+{
+  const { readFile } = await import('node:fs/promises');
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (u, o) => {
+    const s = String(u);
+    if (s.startsWith('file://')) return new Response(await readFile(new URL(s)), { headers: { 'content-type': 'application/wasm' } });
+    return realFetch(u, o);
+  };
+}
 await import(ROOT + '/public/js/app.js');
 const app = w.__fredonne;
 check(!!app, 'app démarrée');
+await sleep(150);
+check(app.engine.name === 'rust', `moteur ${app.engine.name}${app.engine.error ? ' : ' + app.engine.error : ''}`);
 check($('btnPlay').disabled && $('btnExport').disabled, 'lecture et export désactivés avant enregistrement');
 
 click($('btnRec'));

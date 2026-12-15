@@ -1,0 +1,19 @@
+[package]
+name = "fredonne-engine"
+version = "3.0.0"
+edition = "2021"
+description = "Moteur d'analyse de Fredonne, ça note : pYIN, HMM de notes, nettoyage des attaques, auto-tune, tempo et quantification"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

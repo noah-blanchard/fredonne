@@ -17,7 +17,8 @@ export const MELODIES = {
 
 /**
  * Retourne { pcm (Float32Array à rate), truth: [{ start, end, midi, beat, beats }], bpm, lead }
- * opts : { rate, snr (dB, null = sans bruit), detune (demi-tons), drift (demi-tons sur la prise), seed, octave, tempoScale }
+ * opts : { rate, snr (dB, null = sans bruit), detune (demi-tons), drift (demi-tons sur la prise), seed, octave, tempoScale,
+ *         hard, prenote (probabilité d'une note parasite à l'attaque) }
  */
 export function hum(melody, opts = {}) {
   const rate = opts.rate || 48000;
@@ -54,6 +55,12 @@ export function hum(melody, opts = {}) {
     const repeated = i > 0 && truth[i - 1].midi === n.midi && n.start - truth[i - 1].end < 0.05;
     const glide = !repeated && i > 0 && n.start - truth[i - 1].end < 0.05 ? 0.045 : 0;
     const loud = 0.25 * (0.7 + 0.5 * r());
+    // note parasite d'attaque (chanteur non entraîné) : 45 à 115 ms à 1 à 3 demi-tons, puis correction
+    let pre = null;
+    if (opts.prenote && r() < opts.prenote) {
+      const sgn = r() < 0.7 ? -1 : 1;
+      pre = { len: 0.045 + 0.07 * r(), off: sgn * (1 + 2 * r()) };
+    }
     for (let s = a; s < e && s < N; s++) {
       const t = (s - a) / rate, T = (e - a) / rate;
       jitter = 0.995 * jitter + 0.004 * gauss(r);
@@ -61,7 +68,8 @@ export function hum(melody, opts = {}) {
       let m = n.midi + n.err + detune + drift * (s / N) + vib + jitter * 0.6;
       if (glide && t < glide) m = prevMidi + (m - prevMidi) * (t / glide);
       // petit « scoop » d'attaque
-      if (!glide && t < 0.04) m -= 0.4 * (1 - t / 0.04);
+      if (!glide && !pre && t < 0.04) m -= 0.4 * (1 - t / 0.04);
+      if (pre && t < pre.len) m += pre.off * Math.min(1, (pre.len - t) / 0.025);
       const f = 440 * Math.pow(2, (m - 69) / 12);
       phase += (2 * Math.PI * f) / rate;
       const env = Math.min(1, t / 0.03) * Math.min(1, (T - t) / 0.04) * (1 - 0.15 * (t / Math.max(T, 0.2)));

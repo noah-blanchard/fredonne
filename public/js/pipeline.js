@@ -1,12 +1,11 @@
 /*
- * Fredonne v2 : chaîne complète.
- * analyzeVoice : PCM -> notes brutes (pYIN + HMM de notes) + hauteurs recalées + tonalité + tempo.
- * arrangeV2 : notes brutes + réglages -> notes MIDI (auto-tune, transposition, grille de tempo).
+ * Fredonne v3 : chaîne complète, sur le moteur Rust / WebAssembly (repli JS v2).
+ * analyzeVoice : PCM -> notes brutes (pYIN + HMM de notes + nettoyage des attaques)
+ *                + hauteurs recalées + tonalité + tempo.
+ * arrangeV2 : notes brutes + réglages -> notes MIDI (auto-tune, transposition, grille,
+ *             force / tolérance / swing de quantification, temps fort).
  */
-import { analyzePcm } from './pyin.js';
-import { transcribe } from './transcribe.js';
-import { retune, keyOf, snapNotes } from './autotune.js';
-import { analyzeRhythm } from './rhythm.js';
+import { analyzePcm, transcribe, retune, keyOf, snapNotes, analyzeRhythm, tempoCandidates } from './engine.js';
 
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 
@@ -19,7 +18,7 @@ export function describeNotes(raw, { bpm, origin } = {}) {
   return { key, bpm: bpm || rh.bpm, latency: rh.latency || 0 };
 }
 
-/** feat : sortie de PitchAnalyzer.finish(). */
+/** feat : sortie de Analyzer.finish(). */
 export function notesFromFeatures(feat, opts = {}) {
   const raw = transcribe(feat, opts);
   return { raw, ...describeNotes(raw, opts) };
@@ -30,9 +29,17 @@ export function analyzeVoice(pcm, rate, opts = {}) {
   return { feat, ...notesFromFeatures(feat, opts) };
 }
 
+/** Hypothèses de grille pour « Recalculer la grille » (notes non supprimées). */
+export function gridHypotheses(raw, s = {}) {
+  const notes = raw.filter((n) => !n.deleted);
+  if (notes.length < 2) return [];
+  return tempoCandidates(notes, { grid: s.grid === 0 || s.grid === '0' ? 'auto' : s.grid, triplets: !!s.triplets, k: 4 });
+}
+
 /**
  * s : { tonic, scale, strength (0..1), transpose, bpm, grid ('auto' | 0 libre | fraction de temps),
- *       origin (s, 1er temps fort en mode métronome), latency (s) }
+ *       origin (s, 1er temps fort en mode métronome), triplets,
+ *       qStrength (0..1, défaut 1), qRange (0..0,5 pas), swing (0,5..0,75), phase, downbeat (0..3) }
  * Retourne [{ start, end, midi, vel, i }] en secondes depuis le début de la mesure de la 1re note
  * (ou la 1re attaque en grille libre).
  */
@@ -55,10 +62,14 @@ export function arrangeV2(raw, s) {
       origin: metro ? s.origin : undefined,
       grid: s.grid === 'auto' || s.grid == null ? 'auto' : Number(s.grid),
       triplets: !!s.triplets,
+      phase: !metro && Number.isFinite(s.phase) && s.phase >= 0 ? s.phase : undefined,
+      strength: s.qStrength ?? 1,
+      range: s.qRange ?? 0,
+      swing: s.swing ?? 0.5,
     });
     // en mode métronome les temps comptent depuis le 1er temps fort ; sinon on cale la 1re note dans sa mesure
     let shift = 0;
-    if (!metro && rh.q.length) shift = Math.floor(rh.q[0].s);
+    if (!metro && rh.q.length) shift = Math.floor(rh.q[0].s + 1e-6) - clamp(Math.round(s.downbeat || 0), 0, 3);
     times = rh.q.map((q) => ({ start: (q.s - shift) * beat, end: (q.e - shift) * beat }));
     if (metro && times.length) {
       const bar = 4 * beat;
