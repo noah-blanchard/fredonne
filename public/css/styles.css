@@ -239,3 +239,10 @@ dialog h2 { margin: 0 0 4px; font-size: 18px; }
 .toast.show { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
 .toast a { color: var(--cyan); font-weight: 700; }
 [hidden] { display: none !important; }
+
+/* v2 : curseur auto-tune, métronome */
+input[type=range] { width: 100%; accent-color: var(--violet); height: 28px; }
+label output { font-weight: 800; margin-left: 6px; color: var(--cyan, #7cf7ff); }
+#btnMetro { display: inline-flex; align-items: center; gap: 5px; }
+#btnMetro .i-metro { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+@media (max-width: 380px) { #btnMetro span { display: none; } }

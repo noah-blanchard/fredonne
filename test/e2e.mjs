@@ -48,6 +48,7 @@ class AWN extends N {
     if (name !== 'fredonne-pitch') throw new Error('mauvais processeur ' + name);
     this.port = { onmessage: null, postMessage: (m) => { if (m.type === 'stop') this.stopped = true; } };
     const proc = new wctx.FredonneMPM.FredonneProcessor({});
+    proc.frames = Math.round(ctx.currentTime * SR); // même horloge que le contexte audio
     proc.port = { postMessage: (m) => { if (!this.stopped && this.port.onmessage) this.port.onmessage({ data: m }); } };
     const x = hum();
     setTimeout(() => { for (let i = 0; i < x.length; i += 128) proc.process([[x.subarray(i, i + 128)]]); }, 20);
@@ -94,10 +95,23 @@ await sleep(100);
 check(!app.recording, 'enregistrement arrêté');
 const take = app.take;
 check(!!take, 'prise créée');
-check(JSON.stringify(take.raw.map((n) => n.midi)) === JSON.stringify(MEL), 'notes transcrites = Frère Jacques ' + JSON.stringify(take.raw.map((n) => n.midi)));
+check(take.v === 2, 'prise analysée par la chaîne v2');
+check(JSON.stringify(app.arranged.map((n) => n.midi)) === JSON.stringify(MEL), 'notes transcrites = Frère Jacques ' + JSON.stringify(app.arranged.map((n) => n.midi)));
 check(!$('panel').hidden && !$('btnPlay').disabled && !$('btnExport').disabled, 'panneau et boutons actifs');
 check(/Do majeur/.test($('keyLabel').textContent), 'tonalité détectée : ' + $('keyLabel').textContent);
-check(take.settings.bpm >= 60 && take.settings.bpm <= 180, 'tempo estimé ' + take.settings.bpm);
+check(Math.abs(take.settings.bpm - 133.3) < 4 || Math.abs(take.settings.bpm - 66.7) < 2, 'tempo estimé ' + take.settings.bpm + ' (attendu 133)');
+check($('grid').value === 'auto', 'grille auto par défaut');
+{
+  const b0 = 60 / take.settings.bpm;
+  check(app.arranged.every((n) => Math.abs(n.start / (b0 / 4) - Math.round(n.start / (b0 / 4))) < 1e-6), 'grille auto : attaques sur la grille');
+  const iois = app.arranged.slice(1).map((n, i) => +((n.start - app.arranged[i].start) / b0).toFixed(3));
+  check(iois.every((x) => x === iois[0]), 'grille auto : notes régulières ' + JSON.stringify(iois));
+}
+const bpm0 = take.settings.bpm;
+click(document.querySelector('[data-tempo="0.5"]'));
+check(take.settings.bpm === Math.round(bpm0 / 2), 'tempo ÷2 : ' + take.settings.bpm);
+click(document.querySelector('[data-tempo="2"]'));
+check(Math.abs(take.settings.bpm - bpm0) <= 1, 'tempo ×2 : ' + take.settings.bpm);
 
 change($('grid'), '0.5');
 const beat = 60 / take.settings.bpm;
@@ -120,8 +134,10 @@ document.querySelector('[data-tr="12"]').dispatchEvent(new w.MouseEvent('click')
 check(app.arranged[0].midi === 60, 'transposition +8ve');
 document.querySelector('[data-tr="-12"]').dispatchEvent(new w.MouseEvent('click'));
 
-$('snap').checked = true; $('snap').dispatchEvent(new w.Event('change'));
-check(app.arranged.length === MEL.length, 'calage sur la gamme sans perte');
+$('strength').value = '100'; $('strength').dispatchEvent(new w.Event('input'));
+check(app.arranged.length === MEL.length && take.settings.strength === 1, 'auto-tune 100 % sans perte');
+$('strength').value = '0'; $('strength').dispatchEvent(new w.Event('input'));
+check(JSON.stringify(app.arranged.map((n) => n.midi)) === JSON.stringify(MEL), 'auto-tune off : mêmes notes');
 
 click($('btnExport'));
 check($('exportDlg').open, 'feuille d\'export ouverte');
@@ -132,6 +148,9 @@ const { decodeMidi } = await import(ROOT + '/public/js/midi.js');
 const bytes = new Uint8Array(await lastBlob.arrayBuffer());
 const d = decodeMidi(bytes);
 check(JSON.stringify(d.notes.map((n) => n.midi)) === JSON.stringify(MEL), 'MIDI décodé = mélodie');
+check(!$('btnWav').hidden, 'export audio proposé');
+click($('btnWav'));
+check(lastBlob && lastBlob.type === 'audio/wav' && lastBlob.size > 44 + 2 * 24000, 'fichier .wav généré (' + (lastBlob && lastBlob.size) + ' octets)');
 
 w.FREDONNE_CONFIG.googleClientId = '1234-abc.apps.googleusercontent.com';
 $('exportDlg').close();
@@ -145,6 +164,23 @@ await sleep(200);
 check($('libList').children.length === 1, 'prise dans la bibliothèque');
 click($('btnNames'));
 check($('btnNames').textContent === 'C D E', 'bascule notation anglaise');
+$('libDlg').close();
+
+// prise avec métronome : décompte, origine de grille connue
+click($('btnMetro'));
+check($('metroDlg').open, 'réglages du métronome ouverts');
+$('metroOn').checked = true; $('metroOn').dispatchEvent(new w.Event('change'));
+change($('metroBpm'), '133');
+$('metroDlg').close();
+const clicksBefore = started;
+click($('btnRec'));
+await sleep(2300);
+click($('btnRec'));
+await sleep(150);
+const t2 = app.take;
+check(t2 && t2 !== take && Number.isFinite(t2.settings.origin) && t2.settings.metroBpm === 133, 'prise métronome : origine ' + (t2 && t2.settings.origin && t2.settings.origin.toFixed(3)));
+check(started - clicksBefore >= 4, 'clics du décompte joués (' + (started - clicksBefore) + ')');
+check(app.arranged.length === MEL.length && t2.settings.bpm === 133, 'prise métronome : ' + app.arranged.length + ' notes à ' + t2.settings.bpm + ' BPM');
 
 await sleep(100);
 check(errors.length === 0, 'aucune erreur JS ' + errors.join(' | '));

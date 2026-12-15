@@ -1,6 +1,9 @@
 import {
-  Transcriber, arrange, detectKey, estimateTempo, noteName, pitchClassName, SCALES, freqToMidi, median,
+  Transcriber, noteName, pitchClassName, SCALES, freqToMidi, median,
 } from './notes.js';
+import { PitchAnalyzer } from './pyin.js';
+import { notesFromFeatures, describeNotes, arrangeV2, analyzeVoice } from './pipeline.js';
+import { encodeWav } from './wav.js';
 import { encodeMidi } from './midi.js';
 import { Synth, INSTRUMENTS } from './synth.js';
 import { uploadToDrive, driveConfigured, preloadDrive } from './drive.js';
@@ -12,7 +15,12 @@ const g2d = canvas.getContext('2d');
 
 const PREFS_KEY = 'fredonne.prefs';
 const prefs = (() => { try { return JSON.parse(localStorage.getItem(PREFS_KEY) || '{}'); } catch { return {}; } })();
-const S = { fr: prefs.fr ?? true, instrument: INSTRUMENTS[prefs.instrument] ? prefs.instrument : 'piano', voice: prefs.voice ?? false };
+const S = {
+  fr: prefs.fr ?? true,
+  instrument: INSTRUMENTS[prefs.instrument] ? prefs.instrument : 'piano',
+  voice: prefs.voice ?? false,
+  metro: { on: false, bpm: 100, click: true, ...(prefs.metro || {}) },
+};
 const savePrefs = () => localStorage.setItem(PREFS_KEY, JSON.stringify(S));
 
 const MAX_REC_S = 180;
@@ -82,7 +90,11 @@ async function startRec() {
   sink.gain.value = 0;
   src.connect(node);
   node.connect(sink).connect(ctx.destination);
-  rec = { stream, src, node, sink, tr: new Transcriber(), pcm: [], rate: 24000, t0: null, lastT: 0, started: performance.now() };
+  rec = {
+    stream, src, node, sink, tr: new Transcriber(), pcm: [], rate: 24000, t0: null, lastT: 0, started: performance.now(),
+    pa: null, pcmStartCtx: null, floorLive: 1, metro: null,
+  };
+  if (S.metro.on) startMetronome(rec);
   node.port.onmessage = (e) => onFrame(e.data);
   take = null; voice = null; arranged = []; selected = -1; scrollX = 0;
   $('btnRec').classList.add('on');
@@ -96,15 +108,42 @@ async function startRec() {
   vibrate(15);
 }
 
+/* Métronome : décompte d'une mesure puis clics (option), planifiés sur l'horloge audio. */
+function startMetronome(r) {
+  const bpm = Math.min(220, Math.max(40, S.metro.bpm || 100));
+  const beat = 60 / bpm;
+  const start = ctx.currentTime + 0.3;
+  r.metro = { bpm, beat, start, bar0: start + 4 * beat, next: 0, timer: 0 };
+  const tick = () => {
+    const mt = r.metro;
+    if (!mt || rec !== r) return;
+    while (start + mt.next * beat < ctx.currentTime + 0.25) {
+      const k = mt.next++;
+      if (k < 4 || S.metro.click) synth.click(start + k * beat, k % 4 === 0);
+    }
+  };
+  tick();
+  r.metro.timer = setInterval(tick, 50);
+}
+
 function onFrame(m) {
   if (!rec) return;
   if (rec.t0 === null) rec.t0 = m.t;
   const t = m.t - rec.t0;
   rec.rate = m.rate;
   rec.pcm.push(m.pcm);
-  rec.tr.push({ t, f: m.f, c: m.c, rms: m.rms });
+  if (!rec.pa) {
+    rec.pa = new PitchAnalyzer({ rate: m.rate });
+    // horloge audio du 1er échantillon PCM : fin de la 1re fenêtre (centre + W/2) moins le hop reçu
+    rec.pcmStartCtx = m.t + (W_WIN / 2 - HOP) / m.rate;
+  }
+  rec.pa.push(m.pcm);
+  // porte adaptative pour l'affichage en direct : plancher suivi par le bas, +10 dB
+  rec.floorLive = m.rms < rec.floorLive ? m.rms : rec.floorLive * 1.0006;
+  const gated = m.rms > Math.max(0.003, rec.floorLive * 3.2) ? m.f : 0;
+  rec.tr.push({ t, f: gated, c: m.c, rms: m.rms });
   rec.lastT = t;
-  live = { f: m.f, c: m.c, rms: m.rms };
+  live = { f: gated, c: m.c, rms: m.rms, t: m.t };
   if (t > MAX_REC_S) stopRec();
 }
 
@@ -122,33 +161,71 @@ function stopRec() {
   document.documentElement.style.setProperty('--level', 0);
   vibrate([10, 40, 10]);
 
-  const raw = r.tr.finish().map((n) => ({ ...n }));
-  const trace = r.tr.trace.map((p) => ({ t: +p.t.toFixed(3), m: p.m === null ? null : +p.m.toFixed(2) }));
+  if (r.metro) clearInterval(r.metro.timer);
   const len = r.pcm.reduce((a, c) => a + c.length, 0);
   const data = new Float32Array(len);
   let o = 0;
   for (const c of r.pcm) { data.set(c, o); o += c.length; }
-  const v = { rate: r.rate, data, offset: (W_WIN / 2 - HOP) / r.rate };
+  if (!r.pa) { noNotes(); return; }
+  setAnalysing(true);
+  setTimeout(() => {
+    try {
+      // temps du 1er temps fort après le décompte, sur l'axe du PCM
+      const origin = r.metro ? r.metro.bar0 - r.pcmStartCtx : undefined;
+      let noiseFloor;
+      if (r.metro && origin > 0.4) {
+        const times = r.pa.times.view(), rms = r.pa.rms.view();
+        const v = [];
+        for (let i = 0; i < times.length && times[i] < origin - 0.05; i++) v.push(rms[i]);
+        if (v.length > 20) { v.sort((x, y) => x - y); noiseFloor = Math.max(2e-5, v[Math.floor(v.length * 0.3)]); }
+      }
+      const feat = r.pa.finish({ noiseFloor });
+      buildTake({ feat, data, rate: r.rate, metro: r.metro ? { bpm: r.metro.bpm, origin } : null, dur: len / r.rate });
+    } finally {
+      setAnalysing(false);
+    }
+  }, 30);
+}
 
-  if (!raw.length) {
-    toast('Aucune note détectée. Fredonne un peu plus fort ou plus près du micro.');
-    $('hint').hidden = false;
-    setReadout(null);
-    return;
+function setAnalysing(on) {
+  $('hz').textContent = on ? 'analyse de la prise...' : $('hz').textContent;
+  $('btnRec').disabled = on;
+}
+
+function noNotes() {
+  toast('Aucune note détectée. Fredonne un peu plus fort ou plus près du micro.');
+  $('hint').hidden = false;
+  setReadout(null);
+}
+
+/** Construit une prise v2 à partir des descripteurs pYIN et du PCM (enregistrement ou import). */
+function buildTake({ feat, data, rate, metro, dur, name }) {
+  const res = notesFromFeatures(feat, metro ? { bpm: metro.bpm, origin: metro.origin } : {});
+  const raw = res.raw;
+  if (!raw.length) { noNotes(); return; }
+  const trace = [];
+  for (let i = 0; i < feat.times.length; i++) {
+    const f = feat.f0[i];
+    trace.push({ t: +feat.times[i].toFixed(3), m: f > 0 && feat.vprob[i] > 0.3 ? +freqToMidi(f).toFixed(2) : null });
   }
-  const k = detectKey(raw);
   const now = new Date();
+  const k = res.key;
   take = {
+    v: 2,
     id: (crypto.randomUUID && crypto.randomUUID()) || now.getTime().toString(36),
-    name: 'Mélodie du ' + now.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' }) + ' ' + now.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }),
+    name: name || 'Mélodie du ' + now.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' }) + ' ' + now.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }),
     created: now.getTime(),
     raw,
     trace,
-    dur: r.lastT,
-    detected: { tonic: k.tonic, mode: k.mode },
-    settings: { bpm: estimateTempo(raw), grid: 0, snap: false, tonic: k.tonic, scale: k.mode, transpose: 0 },
+    dur,
+    detected: { tonic: k.tonic, mode: k.mode, bpm: res.bpm },
+    settings: {
+      bpm: Math.round(res.bpm), grid: 'auto', strength: 0.6, tonic: k.tonic, scale: k.mode, transpose: 0,
+      ...(metro ? { origin: metro.origin, metroBpm: metro.bpm } : {}),
+    },
     hasVoice: true,
   };
+  const v = { rate, data, offset: 0 };
   voice = v;
   saveTake(take).then(() => saveVoice(take.id, v)).then(refreshLibrary).catch(() => toast('Prise non sauvegardée sur l\'appareil (stockage plein ?)'));
   openTake();
@@ -196,8 +273,10 @@ async function audition(midi) {
 
 function rearrange(persist = true) {
   if (!take) return;
-  arranged = arrange(take.raw, take.settings);
-  firstStart = take.raw[0].start;
+  arranged = arrangeV2(take.raw, take.settings);
+  // décalage entre l'axe des notes arrangées et l'axe de la prise (pour la courbe et la voix)
+  const first = arranged.length ? take.raw[arranged[0].i] : take.raw[0];
+  firstStart = first ? first.start - (arranged.length ? arranged[0].start : 0) : 0;
   const st = take.settings;
   const d = take.detected;
   $('keyLabel').textContent = `tonalité détectée : ${pitchClassName(d.tonic, S.fr)} ${d.mode === 'major' ? 'majeur' : 'mineur'}`;
@@ -215,7 +294,19 @@ function debounceSave() {
   saveTimer = setTimeout(() => { if (take) saveTake(take).then(refreshLibrary).catch(() => {}); }, 400);
 }
 
+/** Les prises v1 passent par la même chaîne (recalage, tonalité, grille) sans réanalyser l'audio. */
+function migrateTake(tk) {
+  if (tk.v === 2) return;
+  describeNotes(tk.raw);
+  const st = tk.settings;
+  st.strength = st.snap ? 0.6 : 0;
+  delete st.snap;
+  tk.v = 2;
+  saveTake(tk).catch(() => {});
+}
+
 function openTake() {
+  migrateTake(take);
   selected = -1;
   scrollX = 0;
   $('hint').hidden = true;
@@ -229,11 +320,12 @@ function syncControls() {
   const st = take.settings;
   $('tonic').value = String(st.tonic);
   $('scale').value = st.scale;
-  $('snap').checked = !!st.snap;
+  $('strength').value = String(Math.round((st.strength ?? 0.6) * 100));
+  $('strengthOut').textContent = strengthLabel(st.strength ?? 0.6);
   $('transpose').textContent = (st.transpose > 0 ? '+' : '') + st.transpose;
   $('bpm').value = st.bpm;
   $('grid').value = String(st.grid);
-  if ($('grid').value !== String(st.grid)) $('grid').value = '0';
+  if ($('grid').value !== String(st.grid)) $('grid').value = 'auto';
   $('voice').checked = S.voice && !!voice;
   $('voice').disabled = !voice;
 }
@@ -299,6 +391,7 @@ function toast(msg, html = false) {
 
 function vibrate(p) { if (navigator.vibrate) navigator.vibrate(p); }
 
+const strengthLabel = (x) => (x <= 0 ? 'off' : `${Math.round(x * 100)} %`);
 const fileBase = () => (take.name || 'fredonne').replace(/[\\/:*?"<>|]+/g, '-').trim().slice(0, 60) || 'fredonne';
 function midiBytes() {
   return encodeMidi(arranged, { bpm: take.settings.bpm, program: INSTRUMENTS[S.instrument].gm, name: take.name });
@@ -370,7 +463,7 @@ function draw() {
 
   // lignes de touches
   const st = take && take.settings;
-  const steps = st && st.snap ? SCALES[st.scale].steps : null;
+  const steps = st && st.strength > 0 ? SCALES[st.scale].steps : null;
   for (let m = Math.floor(yv.lo); m <= Math.ceil(yv.hi); m++) {
     const y = mapY(m) - rh / 2;
     const pc = ((m % 12) + 12) % 12;
@@ -396,7 +489,7 @@ function draw() {
   // repères temporels
   c.strokeStyle = 'rgba(255,255,255,0.06)';
   c.lineWidth = 1;
-  if (take && st.grid > 0) {
+  if (take && String(st.grid) !== '0') {
     const beat = 60 / st.bpm;
     for (let b = Math.floor((x0 - firstStart) / beat); firstStart + b * beat < x1; b++) {
       const x = mapX(firstStart + b * beat);
@@ -475,7 +568,11 @@ function draw() {
   // affichage live
   if (rec) {
     const secs = Math.floor(rec.lastT);
-    $('timer').textContent = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+    const mt = rec.metro;
+    if (mt && ctx.currentTime < mt.bar0) {
+      const k = Math.floor((ctx.currentTime - mt.start) / mt.beat);
+      $('timer').textContent = k < 0 ? 'prêt' : `${Math.min(4, k + 1)} / 4`;
+    } else $('timer').textContent = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
     document.documentElement.style.setProperty('--level', Math.min(1, live.rms * 7).toFixed(3));
     if (live.f > 0 && live.c > 0.8) setReadout(freqToMidi(live.f), live.f);
     else { $('needle').style.opacity = 0; $('hz').textContent = 'j\'écoute...'; }
@@ -601,10 +698,14 @@ $('instrument').addEventListener('click', (e) => {
 });
 
 $('voice').addEventListener('change', (e) => { S.voice = e.target.checked; savePrefs(); if (play) startPlay(); });
-$('snap').addEventListener('change', (e) => { take.settings.snap = e.target.checked; rearrange(); });
+$('strength').addEventListener('input', (e) => {
+  take.settings.strength = Number(e.target.value) / 100;
+  $('strengthOut').textContent = strengthLabel(take.settings.strength);
+  rearrange();
+});
 $('tonic').addEventListener('change', (e) => { take.settings.tonic = Number(e.target.value); rearrange(); });
 $('scale').addEventListener('change', (e) => { take.settings.scale = e.target.value; rearrange(); });
-$('grid').addEventListener('change', (e) => { take.settings.grid = Number(e.target.value); rearrange(); });
+$('grid').addEventListener('change', (e) => { const v = e.target.value; take.settings.grid = v === 'auto' ? 'auto' : Number(v); rearrange(); });
 $('bpm').addEventListener('change', (e) => {
   const v = Math.round(Number(e.target.value));
   take.settings.bpm = Math.min(240, Math.max(40, Number.isFinite(v) ? v : 100));
@@ -612,10 +713,68 @@ $('bpm').addEventListener('change', (e) => {
   rearrange();
 });
 $('btnTempo').addEventListener('click', () => {
-  take.settings.bpm = estimateTempo(take.raw.filter((n) => !n.deleted));
-  $('bpm').value = take.settings.bpm;
+  const st = take.settings;
+  st.bpm = st.metroBpm || Math.round(describeNotes(take.raw.filter((n) => !n.deleted)).bpm);
+  $('bpm').value = st.bpm;
   rearrange();
-  toast(`Tempo estimé : ${take.settings.bpm} BPM`);
+  toast(`Tempo ${st.metroBpm ? 'du métronome' : 'estimé'} : ${st.bpm} BPM`);
+});
+document.querySelectorAll('[data-tempo]').forEach((b) => b.addEventListener('click', () => {
+  const st = take.settings;
+  st.bpm = Math.min(240, Math.max(30, Math.round(st.bpm * Number(b.dataset.tempo))));
+  $('bpm').value = st.bpm;
+  rearrange();
+}));
+
+/* Métronome */
+function syncMetro() {
+  $('metroOn').checked = S.metro.on;
+  $('metroBpm').value = S.metro.bpm;
+  $('metroClick').checked = S.metro.click;
+  $('btnMetro').classList.toggle('active', S.metro.on);
+}
+$('btnMetro').addEventListener('click', () => { syncMetro(); $('metroDlg').showModal(); });
+$('metroOn').addEventListener('change', (e) => { S.metro.on = e.target.checked; savePrefs(); syncMetro(); });
+$('metroClick').addEventListener('change', (e) => { S.metro.click = e.target.checked; savePrefs(); });
+$('metroBpm').addEventListener('change', (e) => {
+  const v = Math.round(Number(e.target.value));
+  S.metro.bpm = Math.min(220, Math.max(40, Number.isFinite(v) ? v : 100));
+  e.target.value = S.metro.bpm;
+  savePrefs();
+});
+$('metroTest').addEventListener('click', async () => {
+  await ensureCtx();
+  const beat = 60 / S.metro.bpm;
+  for (let k = 0; k < 4; k++) synth.click(ctx.currentTime + 0.05 + k * beat, k === 0);
+});
+
+/* Import d'un fichier audio */
+$('btnImport').addEventListener('click', () => $('importFile').click());
+$('importFile').addEventListener('change', async (e) => {
+  const file = e.target.files && e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  $('libDlg').close();
+  stopPlay();
+  try {
+    await ensureCtx();
+    toast('Analyse du fichier...');
+    const dec = await ctx.decodeAudioData(await file.arrayBuffer());
+    const RATE = 24000;
+    const dur = Math.min(dec.duration, MAX_REC_S);
+    if (dec.duration > MAX_REC_S) toast(`Fichier coupé à ${MAX_REC_S / 60} min`);
+    const off = new OfflineAudioContext(1, Math.ceil(dur * RATE), RATE);
+    const src = off.createBufferSource();
+    src.buffer = dec;
+    src.connect(off.destination);
+    src.start();
+    const out = await off.startRendering();
+    const data = new Float32Array(out.getChannelData(0));
+    const { feat } = analyzeVoice(data, RATE);
+    buildTake({ feat, data, rate: RATE, metro: null, dur, name: file.name.replace(/\.[^.]+$/, '').slice(0, 60) });
+  } catch {
+    toast('Impossible de lire ce fichier audio.');
+  }
 });
 document.querySelectorAll('[data-tr]').forEach((b) => b.addEventListener('click', () => {
   const st = take.settings;
@@ -656,6 +815,7 @@ $('btnExport').addEventListener('click', () => {
   $('takeName').value = take.name;
   const file = new File([midiBytes()], fileBase() + '.mid', { type: 'audio/midi' });
   $('btnShare').hidden = !(navigator.canShare && navigator.canShare({ files: [file] }));
+  $('btnWav').hidden = !(voice && voice.data && voice.data.length);
   const ok = driveConfigured();
   $('btnDrive').hidden = !ok;
   $('driveNote').hidden = !ok;
@@ -676,6 +836,20 @@ $('btnDownload').addEventListener('click', () => {
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 4000);
   toast('Fichier MIDI téléchargé');
+});
+
+$('btnWav').addEventListener('click', () => {
+  if (!voice) return;
+  const blob = new Blob([encodeWav(voice.data, voice.rate)], { type: 'audio/wav' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileBase() + '.wav';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  toast('Audio de la prise téléchargé');
 });
 
 $('btnShare').addEventListener('click', async () => {
@@ -707,6 +881,7 @@ new ResizeObserver(resize).observe(canvas);
 
 $('btnNames').textContent = S.fr ? 'Do Ré Mi' : 'C D E';
 fillSelects();
+syncMetro();
 refreshLibrary();
 resize();
 requestAnimationFrame(draw);

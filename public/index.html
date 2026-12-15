@@ -26,6 +26,10 @@
       <h1>Fredonne<span>, ça note</span></h1>
     </div>
     <div class="top-actions">
+      <button id="btnMetro" class="chip" title="Métronome">
+        <svg viewBox="0 0 24 24" class="i-metro" aria-hidden="true"><path d="M9 3h6l4 18H5zM12 15l5-9"/></svg>
+        <span>Métro</span>
+      </button>
       <button id="btnNames" class="chip" title="Noms des notes">Do Ré Mi</button>
       <button id="btnLibrary" class="icon-btn" aria-label="Mes prises">
         <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10" /></svg>
@@ -85,7 +89,10 @@
 
       <div class="grid2">
         <label class="switch"><input type="checkbox" id="voice"><span></span>Ma voix en fond</label>
-        <label class="switch"><input type="checkbox" id="snap"><span></span>Caler sur la gamme</label>
+        <div class="field">
+          <label for="strength">Auto-tune <output id="strengthOut">60 %</output></label>
+          <input id="strength" type="range" min="0" max="100" step="5" value="60">
+        </div>
       </div>
 
       <div class="grid2">
@@ -114,11 +121,14 @@
           <div class="row">
             <input id="bpm" type="number" inputmode="numeric" min="40" max="240" step="1" value="100">
             <button id="btnTempo" class="chip">Auto</button>
+            <button data-tempo="0.5" class="chip ghost" aria-label="Diviser le tempo par 2">÷2</button>
+            <button data-tempo="2" class="chip ghost" aria-label="Doubler le tempo">×2</button>
           </div>
         </div>
         <div class="field">
           <label for="grid">Quantification</label>
           <select id="grid">
+            <option value="auto">Auto (détecte la grille)</option>
             <option value="0">Libre (timing exact)</option>
             <option value="1">Noire</option>
             <option value="0.5">Croche</option>
@@ -138,6 +148,7 @@
       <label class="field"><span>Nom</span><input id="takeName" type="text" maxlength="60"></label>
       <button type="button" id="btnDownload" class="big">Télécharger le .mid</button>
       <button type="button" id="btnShare" class="big alt" hidden>Partager (AirDrop, apps...)</button>
+      <button type="button" id="btnWav" class="big alt" hidden>Télécharger l'audio de la prise (.wav)</button>
       <button type="button" id="btnDrive" class="big drive" hidden>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3h8l6 10-4 7H6l-4-7z" fill="none"/><path d="M8 3l6 10m2-10l-8 14m14-4H8"/></svg>
         Envoyer dans Google Drive
@@ -152,6 +163,20 @@
       <h2>Mes prises</h2>
       <ul id="libList" class="lib"></ul>
       <p id="libEmpty" class="small-note">Aucune prise pour l'instant.</p>
+      <button type="button" id="btnImport" class="big alt">Importer un fichier audio</button>
+      <input id="importFile" type="file" accept="audio/*,.wav,.mp3,.m4a,.aac,.ogg,.webm,.flac" hidden>
+      <button value="close" class="link">Fermer</button>
+    </form>
+  </dialog>
+
+  <dialog id="metroDlg" class="sheet">
+    <form method="dialog">
+      <h2>Métronome</h2>
+      <label class="switch"><input type="checkbox" id="metroOn"><span></span>Décompte d'une mesure avant la prise</label>
+      <label class="field"><span>Tempo (BPM)</span><input id="metroBpm" type="number" inputmode="numeric" min="40" max="220" step="1" value="100"></label>
+      <label class="switch"><input type="checkbox" id="metroClick"><span></span>Clic pendant la prise</label>
+      <p class="small-note">Avec le métronome, le tempo et la grille sont connus : les notes tombent pile sur les temps. Des écouteurs évitent que le clic soit capté.</p>
+      <button type="button" id="metroTest" class="big alt">Écouter le clic</button>
       <button value="close" class="link">Fermer</button>
     </form>
   </dialog>

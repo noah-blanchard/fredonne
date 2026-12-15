@@ -1,8 +1,9 @@
 /* Service worker : coquille de l'app en cache, fonctionne hors ligne (sauf Drive). */
-const VERSION = 'fredonne-v1';
+const VERSION = 'fredonne-v2';
 const SHELL = [
   './', 'index.html', 'css/styles.css', 'manifest.webmanifest',
   'js/app.js', 'js/notes.js', 'js/midi.js', 'js/synth.js', 'js/drive.js', 'js/store.js', 'js/pitch-worklet.js',
+  'js/fft.js', 'js/pyin.js', 'js/transcribe.js', 'js/autotune.js', 'js/rhythm.js', 'js/pipeline.js', 'js/wav.js',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
 ];
 

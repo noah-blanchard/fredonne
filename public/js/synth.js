@@ -148,6 +148,26 @@ export class Synth {
     return voice;
   }
 
+  /** Clic de métronome : bruit bref filtré passe-haut (peu gênant pour la détection de hauteur). */
+  click(when, accent = false) {
+    const ctx = this.ctx;
+    if (!this.clickBuf) {
+      const n = Math.floor(ctx.sampleRate * 0.015);
+      this.clickBuf = ctx.createBuffer(1, n, ctx.sampleRate);
+      const d = this.clickBuf.getChannelData(0);
+      for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.exp(-i / (n * 0.25));
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = this.clickBuf;
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.value = accent ? 2500 : 3500;
+    const g = ctx.createGain();
+    g.gain.value = accent ? 0.5 : 0.3;
+    src.connect(hp).connect(g).connect(ctx.destination);
+    src.start(Math.max(ctx.currentTime, when));
+  }
+
   stopAll() {
     for (const v of this.voices) {
       try { v.src.stop(); } catch { /* déjà arrêtée */ }
