@@ -2,7 +2,7 @@ import {
   Transcriber, noteName, pitchClassName, SCALES, freqToMidi, median,
 } from './notes.js';
 import { Analyzer, loadEngine, engine } from './engine.js';
-import { notesFromFeatures, describeNotes, arrangeV2, analyzeVoice } from './pipeline.js';
+import { notesFromFeatures, describeNotes, arrangeV2, analyzeVoice, gridHypotheses } from './pipeline.js';
 import { encodeWav } from './wav.js';
 import { encodeMidi } from './midi.js';
 import { Synth, INSTRUMENTS } from './synth.js';
@@ -20,6 +20,7 @@ const S = {
   instrument: INSTRUMENTS[prefs.instrument] ? prefs.instrument : 'piano',
   voice: prefs.voice ?? false,
   metro: { on: false, bpm: 100, click: true, ...(prefs.metro || {}) },
+  tab: ['son', 'justesse', 'tempo', 'quantif'].includes(prefs.tab) ? prefs.tab : 'son',
 };
 const savePrefs = () => localStorage.setItem(PREFS_KEY, JSON.stringify(S));
 
@@ -307,6 +308,7 @@ function migrateTake(tk) {
 
 function openTake() {
   migrateTake(take);
+  hyps = [];
   selected = -1;
   scrollX = 0;
   $('hint').hidden = true;
@@ -328,6 +330,57 @@ function syncControls() {
   if ($('grid').value !== String(st.grid)) $('grid').value = 'auto';
   $('voice').checked = S.voice && !!voice;
   $('voice').disabled = !voice;
+  syncQuant();
+  document.querySelectorAll('[data-down]').forEach((b) => b.classList.toggle('active', Number(b.dataset.down) === (st.downbeat || 0)));
+  renderHyps();
+}
+
+/* ---------------- Quantification (v3) ---------------- */
+let hyps = [];
+const pct = (x) => `${Math.round(x * 100)} %`;
+function syncQuant() {
+  const st = take.settings;
+  $('qStrength').value = String(Math.round((st.qStrength ?? 1) * 100));
+  $('qRange').value = String(Math.round((st.qRange ?? 0) * 100));
+  $('swing').value = String(Math.round((st.swing ?? 0.5) * 100));
+  quantLabels();
+  $('btnRequant').classList.remove('dirty');
+}
+function quantLabels() {
+  $('qStrengthOut').textContent = `${$('qStrength').value} %`;
+  $('qRangeOut').textContent = `${$('qRange').value} %`;
+  $('swingOut').textContent = `${$('swing').value} %`;
+}
+const phaseLabel = (f) => (f < 0 ? '' : Math.abs(f) < 1e-6 ? 'sur le temps' : Math.abs(f - 0.5) < 1e-6 ? 'contretemps' : Math.abs(f - 1 / 3) < 0.01 || Math.abs(f - 2 / 3) < 0.01 ? 'en triolet' : 'à la double');
+function renderHyps() {
+  const box = $('gridHyp');
+  box.innerHTML = '';
+  const st = take && take.settings;
+  hyps.forEach((h, k) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    const on = st && Math.round(h.bpm) === st.bpm && (h.phase < 0 || h.phase === st.phase);
+    b.className = on ? 'active' : '';
+    b.innerHTML = `${Math.round(h.bpm)} BPM<small>${phaseLabel(h.phase)}${h.phase >= 0 ? ' · ' : ''}${pct(h.prob)}</small>`;
+    b.addEventListener('click', () => applyHyp(k));
+    box.appendChild(b);
+  });
+}
+function applyHyp(k) {
+  const h = hyps[k], st = take.settings;
+  if (!h) return;
+  st.bpm = Math.min(240, Math.max(30, Math.round(h.bpm)));
+  if (h.phase >= 0) st.phase = h.phase; else delete st.phase;
+  if (st.grid === 0) st.grid = 'auto';
+  $('bpm').value = st.bpm;
+  $('grid').value = String(st.grid);
+  rearrange();
+  renderHyps();
+}
+function clearPhase() {
+  if (!take) return;
+  delete take.settings.phase;
+  renderHyps();
 }
 
 function fillSelects() {
@@ -710,12 +763,14 @@ $('bpm').addEventListener('change', (e) => {
   const v = Math.round(Number(e.target.value));
   take.settings.bpm = Math.min(240, Math.max(40, Number.isFinite(v) ? v : 100));
   e.target.value = take.settings.bpm;
+  clearPhase();
   rearrange();
 });
 $('btnTempo').addEventListener('click', () => {
   const st = take.settings;
   st.bpm = st.metroBpm || Math.round(describeNotes(take.raw.filter((n) => !n.deleted)).bpm);
   $('bpm').value = st.bpm;
+  clearPhase();
   rearrange();
   toast(`Tempo ${st.metroBpm ? 'du métronome' : 'estimé'} : ${st.bpm} BPM`);
 });
@@ -723,8 +778,49 @@ document.querySelectorAll('[data-tempo]').forEach((b) => b.addEventListener('cli
   const st = take.settings;
   st.bpm = Math.min(240, Math.max(30, Math.round(st.bpm * Number(b.dataset.tempo))));
   $('bpm').value = st.bpm;
+  clearPhase();
   rearrange();
 }));
+
+/* Onglets du dock */
+function setTab(name) {
+  S.tab = name;
+  document.querySelectorAll('[data-tab]').forEach((b) => { const on = b.dataset.tab === name; b.classList.toggle('active', on); b.setAttribute('aria-selected', String(on)); });
+  document.querySelectorAll('[data-pane]').forEach((p) => p.classList.toggle('active', p.dataset.pane === name));
+}
+document.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => { setTab(b.dataset.tab); savePrefs(); }));
+
+/* Recalculer la grille : hypothèses tempo + phase classées par le moteur */
+$('btnRegrid').addEventListener('click', () => {
+  if (!take) return;
+  const st = take.settings;
+  if (Number.isFinite(st.origin)) { toast('Prise au métronome : la grille vient du clic.'); return; }
+  hyps = gridHypotheses(take.raw, st);
+  if (!hyps.length) { toast('Pas assez de notes pour trouver une grille.'); return; }
+  applyHyp(0);
+  const more = hyps.length - 1;
+  toast(`Grille recalculée : ${st.bpm} BPM${more ? `, ${more} autre${more > 1 ? 's' : ''} possible${more > 1 ? 's' : ''}` : ''}`);
+});
+document.querySelectorAll('[data-down]').forEach((b) => b.addEventListener('click', () => {
+  if (!take) return;
+  take.settings.downbeat = Number(b.dataset.down);
+  document.querySelectorAll('[data-down]').forEach((x) => x.classList.toggle('active', x === b));
+  rearrange();
+}));
+
+/* Requantifier : force, tolérance et swing appliqués d'un coup */
+['qStrength', 'qRange', 'swing'].forEach((id) => $(id).addEventListener('input', () => { quantLabels(); $('btnRequant').classList.add('dirty'); }));
+$('btnRequant').addEventListener('click', () => {
+  if (!take) return;
+  const st = take.settings;
+  st.qStrength = Number($('qStrength').value) / 100;
+  st.qRange = Number($('qRange').value) / 100;
+  st.swing = Number($('swing').value) / 100;
+  if (st.grid === 0) { st.grid = 'auto'; $('grid').value = 'auto'; }
+  $('btnRequant').classList.remove('dirty');
+  rearrange();
+  toast(`Requantifié : force ${pct(st.qStrength)}, tolérance ${pct(st.qRange)}, swing ${pct(st.swing)}`);
+});
 
 /* Métronome */
 function syncMetro() {
@@ -881,7 +977,8 @@ new ResizeObserver(resize).observe(canvas);
 
 $('btnNames').textContent = S.fr ? 'Do Ré Mi' : 'C D E';
 // moteur Rust / WebAssembly ; repli automatique sur le moteur JS
-loadEngine().then((e) => { document.documentElement.dataset.engine = e.name; });
+loadEngine().then((e) => { document.documentElement.dataset.engine = e.name; $('engineTag').hidden = e.name !== 'rust'; });
+setTab(S.tab);
 fillSelects();
 syncMetro();
 refreshLibrary();

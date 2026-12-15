@@ -24,6 +24,7 @@
     <div class="brand">
       <svg viewBox="0 0 32 32" class="logo" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7cf7ff"/><stop offset="1" stop-color="#ff5ecb"/></linearGradient></defs><path d="M3 18c3 0 3-8 6-8s3 14 6 14 3-18 6-18 3 12 6 12 2-4 3-4" fill="none" stroke="url(#lg)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
       <h1>Fredonne<span>, ça note</span></h1>
+      <span id="engineTag" class="tag" hidden>Rust</span>
     </div>
     <div class="top-actions">
       <button id="btnMetro" class="chip" title="Métronome">
@@ -38,23 +39,105 @@
     </div>
   </header>
 
-  <main>
-    <section class="readout" aria-live="polite">
-      <div class="note-big"><span id="noteName">--</span><sub id="noteOct"></sub></div>
-      <div class="tuner">
-        <div class="tuner-scale"><i></i><i></i><i class="mid"></i><i></i><i></i></div>
-        <div id="needle" class="needle"></div>
-      </div>
-      <div class="readout-meta"><span id="hz">fredonne pour commencer</span><span id="keyLabel"></span></div>
-    </section>
-
-    <section class="roll-wrap">
+  <main class="app">
+    <section class="stage">
       <canvas id="roll"></canvas>
+      <div class="hud" aria-live="polite">
+        <div class="readout">
+          <div class="note-big"><span id="noteName">--</span><sub id="noteOct"></sub></div>
+          <div class="tuner">
+            <div class="tuner-scale"><i></i><i></i><i class="mid"></i><i></i><i></i></div>
+            <div id="needle" class="needle"></div>
+          </div>
+        </div>
+        <div class="readout-meta"><span id="hz">fredonne pour commencer</span><span id="keyLabel"></span><span id="stats" class="stats"></span></div>
+      </div>
       <div id="hint" class="hint">
         <p><b>Appuie sur le bouton rond et fredonne.</b></p>
-        <p>Fais "da da da" ou "ta ta ta" pour bien séparer les notes répétées. Les écouteurs ne sont pas nécessaires.</p>
+        <p>"da da da" sépare bien les notes répétées.</p>
       </div>
       <div id="timer" class="timer" hidden>0:00</div>
+      <div id="selBar" class="sel-bar" hidden>
+        <span>Note <b id="selName">--</b></span>
+        <div class="sel-actions">
+          <button data-sel="-1" class="chip">-1</button>
+          <button data-sel="+1" class="chip">+1</button>
+          <button data-sel="del" class="chip danger">Supprimer</button>
+          <button data-sel="close" class="chip ghost" aria-label="Désélectionner">OK</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="panel" class="dock" hidden>
+      <nav class="tabs" role="tablist">
+        <button role="tab" data-tab="son" class="active">Son</button>
+        <button role="tab" data-tab="justesse">Justesse</button>
+        <button role="tab" data-tab="tempo">Tempo</button>
+        <button role="tab" data-tab="quantif">Quantif</button>
+      </nav>
+
+      <div class="pane active" data-pane="son">
+        <div class="seg" id="instrument"></div>
+        <label class="switch"><input type="checkbox" id="voice"><span></span>Ma voix en fond</label>
+      </div>
+
+      <div class="pane" data-pane="justesse">
+        <div class="line">
+          <label for="strength">Auto-tune <output id="strengthOut">60 %</output></label>
+          <input id="strength" type="range" min="0" max="100" step="5" value="60">
+        </div>
+        <div class="line">
+          <select id="tonic" aria-label="Tonique"></select>
+          <select id="scale" aria-label="Gamme"></select>
+        </div>
+        <div class="line stepper">
+          <span class="lbl">Transposer</span>
+          <button data-tr="-12" class="chip ghost">-8ve</button>
+          <button data-tr="-1" class="chip">-</button>
+          <output id="transpose">0</output>
+          <button data-tr="1" class="chip">+</button>
+          <button data-tr="12" class="chip ghost">+8ve</button>
+        </div>
+      </div>
+
+      <div class="pane" data-pane="tempo">
+        <div class="line">
+          <input id="bpm" type="number" inputmode="numeric" min="40" max="240" step="1" value="100" aria-label="Tempo">
+          <span class="lbl">BPM</span>
+          <button id="btnTempo" class="chip">Auto</button>
+          <button data-tempo="0.5" class="chip ghost" aria-label="Diviser le tempo par 2">÷2</button>
+          <button data-tempo="2" class="chip ghost" aria-label="Doubler le tempo">×2</button>
+        </div>
+        <div class="line">
+          <button id="btnRegrid" class="chip active">Recalculer la grille</button>
+          <div id="gridHyp" class="hyp"></div>
+        </div>
+        <div class="line">
+          <span class="lbl">1re note sur le temps</span>
+          <div class="seg mini" id="downbeat">
+            <button data-down="0" class="active">1</button><button data-down="1">2</button><button data-down="2">3</button><button data-down="3">4</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="pane" data-pane="quantif">
+        <div class="line">
+          <select id="grid" aria-label="Grille">
+            <option value="auto">Grille auto</option>
+            <option value="0">Libre (timing exact)</option>
+            <option value="1">Noire</option>
+            <option value="0.5">Croche</option>
+            <option value="0.333333">Triolet de croches</option>
+            <option value="0.25">Double croche</option>
+          </select>
+          <button id="btnRequant" class="chip active">Requantifier</button>
+        </div>
+        <div class="qgrid">
+          <label>Force <output id="qStrengthOut">100 %</output><input id="qStrength" type="range" min="0" max="100" step="5" value="100"></label>
+          <label>Tolérance <output id="qRangeOut">0 %</output><input id="qRange" type="range" min="0" max="50" step="5" value="0"></label>
+          <label>Swing <output id="swingOut">50 %</output><input id="swing" type="range" min="50" max="75" step="1" value="50"></label>
+        </div>
+      </div>
     </section>
 
     <section class="transport">
@@ -69,76 +152,6 @@
       <button id="btnExport" class="round small" aria-label="Exporter" disabled>
         <svg viewBox="0 0 24 24"><path d="M12 3v12m0 0l-5-5m5 5l5-5M5 21h14"/></svg>
       </button>
-    </section>
-
-    <section id="panel" class="panel" hidden>
-      <div id="selBar" class="sel-bar" hidden>
-        <span>Note <b id="selName">--</b></span>
-        <div class="sel-actions">
-          <button data-sel="-1" class="chip">-1</button>
-          <button data-sel="+1" class="chip">+1</button>
-          <button data-sel="del" class="chip danger">Supprimer</button>
-          <button data-sel="close" class="chip ghost" aria-label="Désélectionner">OK</button>
-        </div>
-      </div>
-
-      <div class="field">
-        <label for="instrument">Son de préécoute</label>
-        <div class="seg" id="instrument"></div>
-      </div>
-
-      <div class="grid2">
-        <label class="switch"><input type="checkbox" id="voice"><span></span>Ma voix en fond</label>
-        <div class="field">
-          <label for="strength">Auto-tune <output id="strengthOut">60 %</output></label>
-          <input id="strength" type="range" min="0" max="100" step="5" value="60">
-        </div>
-      </div>
-
-      <div class="grid2">
-        <div class="field">
-          <label for="tonic">Tonalité</label>
-          <div class="row">
-            <select id="tonic"></select>
-            <select id="scale"></select>
-          </div>
-        </div>
-        <div class="field">
-          <label for="transpose">Transposer</label>
-          <div class="stepper">
-            <button data-tr="-12" class="chip ghost">-8ve</button>
-            <button data-tr="-1" class="chip">-</button>
-            <output id="transpose">0</output>
-            <button data-tr="1" class="chip">+</button>
-            <button data-tr="12" class="chip ghost">+8ve</button>
-          </div>
-        </div>
-      </div>
-
-      <div class="grid2">
-        <div class="field">
-          <label for="bpm">Tempo</label>
-          <div class="row">
-            <input id="bpm" type="number" inputmode="numeric" min="40" max="240" step="1" value="100">
-            <button id="btnTempo" class="chip">Auto</button>
-            <button data-tempo="0.5" class="chip ghost" aria-label="Diviser le tempo par 2">÷2</button>
-            <button data-tempo="2" class="chip ghost" aria-label="Doubler le tempo">×2</button>
-          </div>
-        </div>
-        <div class="field">
-          <label for="grid">Quantification</label>
-          <select id="grid">
-            <option value="auto">Auto (détecte la grille)</option>
-            <option value="0">Libre (timing exact)</option>
-            <option value="1">Noire</option>
-            <option value="0.5">Croche</option>
-            <option value="0.333333">Triolet de croches</option>
-            <option value="0.25">Double croche</option>
-          </select>
-        </div>
-      </div>
-
-      <p id="stats" class="stats"></p>
     </section>
   </main>
 

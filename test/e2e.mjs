@@ -130,6 +130,22 @@ const beat = 60 / take.settings.bpm;
 check(app.arranged.every((n) => Math.abs(n.start / (beat / 2) - Math.round(n.start / (beat / 2))) < 1e-6), 'quantification à la croche');
 change($('grid'), '0');
 
+// v3 : onglets, recalcul de grille, requantification
+click(document.querySelector('[data-tab="quantif"]'));
+check(document.querySelector('[data-pane="quantif"]').classList.contains('active') && !document.querySelector('[data-pane="son"]').classList.contains('active'), 'onglet Quantif affiché seul');
+click($('btnRegrid'));
+check($('gridHyp').children.length >= 1, `recalcul de grille : ${$('gridHyp').children.length} hypothèses`);
+check(Math.abs(take.settings.bpm - 133.3) < 4 || Math.abs(take.settings.bpm - 66.7) < 2 || Math.abs(take.settings.bpm - 266.7) < 8, 'grille recalculée cohérente ' + take.settings.bpm);
+const rawU = app.arranged.map((n) => n.start);
+const qs = $('qStrength'); qs.value = '0'; qs.dispatchEvent(new w.Event('input'));
+check($('btnRequant').classList.contains('dirty'), 'requantifier signalé à appliquer');
+click($('btnRequant'));
+check(take.settings.qStrength === 0 && !$('btnRequant').classList.contains('dirty'), 'requantification force 0 appliquée');
+const moved = app.arranged.some((n, k) => Math.abs(n.start - rawU[k]) > 1e-4);
+check(moved, 'force 0 : notes rendues à leur jeu');
+qs.value = '100'; qs.dispatchEvent(new w.Event('input')); click($('btnRequant'));
+check(take.settings.qStrength === 1, 'requantification 100 %');
+
 for (const b of $('instrument').children) { click(b); await sleep(5); }
 check($('instrument').querySelector('.active').dataset.k === 'sawtooth', 'sélection d\'instrument');
 click($('instrument').children[0]);
